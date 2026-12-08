@@ -38,6 +38,26 @@ Labels de stance : `CRITICISM`, `PRAISE`, `NEUTRAL_STATEMENT` — évalués par 
 l'entité ciblée (`matched_keywords`) uniquement. Une phrase citant plusieurs entités
 distinctes apparaît une fois par entité.
 
+## Pipeline parlementaire – références aux médias (parallèle)
+
+Question : un Vorstoss (colonne `SubmittedText`) fait-il référence à une **couverture
+médiatique** ? (« Laut einem Bericht der NZZ … », « In den Medien war zu lesen … »).
+Une simple Medienmitteilung du Bundesrat, ou un Vorstoss *sur* le RTVG / la SRG /
+la Medienförderung, = NO. Classification par Apertus-8B, une ligne = un Vorstoss (`ID`).
+
+| Étape | sbatch | Script | Sortie (`data/output/…`) |
+|---|---|---|---|
+| Parl 1 – Classification MEDIA_REF (array 4 GPU) | `sbatch sbatch_parl1_media_array.sh [MAX_ROWS]` | `scripts/parl1_media_array.py` | `parl1_media_array_job<ARRAY_ID>/parl_media_task*.parquet` |
+| Parl 2 – Fusion + résumés (soumis automatiquement) | `sbatch_parl2_media_merge.sh <ARRAY_ID>` | `scripts/parl2_media_merge.py` | `parl2_media_merge_job<ID>/parl_media_merged.{parquet,csv}` |
+
+- Input : `data/ALL_INTERV_PARL_DE_+_RESP_ALL_DEPT.csv` (autre fichier : `INPUT=<chemin> sbatch …`).
+- Test rapide : `sbatch sbatch_parl1_media_array.sh 200` (200 Vorstösse tirés au hasard, seed fixe).
+- Colonnes ajoutées : `MEDIA_REF` (YES / NO ; NA si texte vide), `media_evidence` (passage cité
+  par le LLM), `raw_response`, `media_kw_flag` (flag mots-clés large, pour comparaison).
+- Parl 2 écrit aussi `summary_by_year.csv`, `summary_by_type.csv` et `validation_sample.csv`
+  (100 YES + 100 NO à contrôler à la main, colonne `MANUAL_MEDIA_REF`).
+- Prompt : `src/media_prompts.py`. Reprise : `RESUME_ARRAY_ID=<ID> sbatch --array=1,3 sbatch_parl1_media_array.sh`.
+
 ## Code partagé (`src/`)
 
 - `keywords_list.py` — **liste complète des mots-clés, écrite en toutes lettres**

@@ -98,7 +98,8 @@ class TransformersClient:
         if not user_prompts:
             return []
         if self._backend == "dummy":
-            return ['{"justification": "dummy", "stance": "NEUTRAL_STATEMENT"}' for _ in user_prompts]
+            return ['{"justification": "dummy", "stance": "NEUTRAL_STATEMENT", "evidence": "", "media_reference": "NO"}'
+                    for _ in user_prompts]
 
         prompts: List[str] = []
         for up in user_prompts:
