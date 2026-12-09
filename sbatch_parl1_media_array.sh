@@ -12,7 +12,8 @@
 #SBATCH --array=0-3  # 4 tâches (1 GPU chacune) → ~14 200 Vorstösse par tâche pour 56 830
 
 # PIPELINE PARLEMENTAIRE — étape 1 : le Vorstoss (SubmittedText) fait-il
-# référence à une couverture médiatique ? (Apertus-8B, YES / NO + evidence)
+# référence à une couverture médiatique ? (Apertus-8B, LOGIT PROBE : un seul
+# forward pass, P(YES) vs P(NO) au 1er token de la réponse → p_media)
 #
 # Usage  : sbatch sbatch_parl1_media_array.sh [MAX_ROWS]
 # Test   : sbatch sbatch_parl1_media_array.sh 200     (200 Vorstösse tirés au hasard, seed fixe)
@@ -66,8 +67,9 @@ nvidia-smi -L || true
 
 MODEL_PATH=/reference/LLM/swiss-ai/Apertus-8B-Instruct-2509
 DTYPE=bf16
-BACKEND=transformers
+BACKEND=transformers   # le logit probe ne fonctionne qu'avec transformers
 NUM_TASKS=4  # nombre TOTAL de tâches (= --array=0-3) ; ne pas changer pour une reprise
+THRESHOLD="${THRESHOLD:-0.5}"  # MEDIA_REF = YES si p_media >= seuil (modifiable ensuite au merge)
 
 MAX_ROWS_ARGS=()
 if [ -n "$MAX_ROWS" ]; then
@@ -100,8 +102,7 @@ python scripts/parl1_media_array.py \
   --text_col SubmittedText \
   --id_col ID \
   --batch_size 8 \
-  --max_new_tokens 150 \
-  --temperature 0.0 \
+  --threshold "$THRESHOLD" \
   --num_tasks "$NUM_TASKS" \
   ${MAX_ROWS_ARGS[@]+"${MAX_ROWS_ARGS[@]}"}
 

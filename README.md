@@ -43,20 +43,30 @@ distinctes apparaît une fois par entité.
 Question : un Vorstoss (colonne `SubmittedText`) fait-il référence à une **couverture
 médiatique** ? (« Laut einem Bericht der NZZ … », « In den Medien war zu lesen … »).
 Une simple Medienmitteilung du Bundesrat, ou un Vorstoss *sur* le RTVG / la SRG /
-la Medienförderung, = NO. Classification par Apertus-8B, une ligne = un Vorstoss (`ID`).
+la Medienförderung, = NO. Une ligne = un Vorstoss (`ID`).
+
+Méthode : **logit probe** sur Apertus-8B. Le modèle ne génère pas de texte : un seul
+forward pass donne, au 1er token de sa réponse, P(YES) et P(NO) →
+`p_media = P(YES) / (P(YES) + P(NO))`. `MEDIA_REF` = YES si `p_media` ≥ seuil (0.5 par défaut).
 
 | Étape | sbatch | Script | Sortie (`data/output/…`) |
 |---|---|---|---|
-| Parl 1 – Classification MEDIA_REF (array 4 GPU) | `sbatch sbatch_parl1_media_array.sh [MAX_ROWS]` | `scripts/parl1_media_array.py` | `parl1_media_array_job<ARRAY_ID>/parl_media_task*.parquet` |
-| Parl 2 – Fusion + résumés (soumis automatiquement) | `sbatch_parl2_media_merge.sh <ARRAY_ID>` | `scripts/parl2_media_merge.py` | `parl2_media_merge_job<ID>/parl_media_merged.{parquet,csv}` |
+| Parl 1 – Logit probe (array 4 GPU) | `sbatch sbatch_parl1_media_array.sh [MAX_ROWS]` | `scripts/parl1_media_array.py` | `parl1_media_array_job<ARRAY_ID>/parl_media_task*.parquet` |
+| Parl 2 – Fusion + résumés + évaluation (soumis automatiquement) | `sbatch_parl2_media_merge.sh <ARRAY_ID>` | `scripts/parl2_media_merge.py` | `parl2_media_merge_job<ID>/parl_media_merged.{parquet,csv}` |
 
 - Input : `data/ALL_INTERV_PARL_DE_+_RESP_ALL_DEPT.csv` (autre fichier : `INPUT=<chemin> sbatch …`).
-- Test rapide : `sbatch sbatch_parl1_media_array.sh 200` (200 Vorstösse tirés au hasard, seed fixe).
-- Colonnes ajoutées : `MEDIA_REF` (YES / NO ; NA si texte vide), `media_evidence` (passage cité
-  par le LLM), `raw_response`, `media_kw_flag` (flag mots-clés large, pour comparaison).
-- Parl 2 écrit aussi `summary_by_year.csv`, `summary_by_type.csv` et `validation_sample.csv`
-  (100 YES + 100 NO à contrôler à la main, colonne `MANUAL_MEDIA_REF`).
-- Prompt : `src/media_prompts.py`. Reprise : `RESUME_ARRAY_ID=<ID> sbatch --array=1,3 sbatch_parl1_media_array.sh`.
+- Test : `sbatch sbatch_parl1_media_array.sh 200` — toujours les mêmes 200 Vorstösse (seed 42),
+  donc comparable d'une version du prompt à l'autre.
+- Colonnes ajoutées : `p_media`, `MEDIA_REF`, `logp_yes`, `logp_no`, `p_mass` (P(YES)+P(NO) :
+  proche de 1 = le modèle répond bien YES/NO), `media_kw_flag` (flag mots-clés, pour comparaison).
+- Seuil : changeable sans relancer le GPU :
+  `python scripts/parl2_media_merge.py --inbase data/output/parl1_media_array_job<ID>/parl_media --outdir <dossier> --threshold 0.8`.
+- Validation : si `data/parl_media_gold.csv` existe (colonnes `ID`, `MANUAL_MEDIA_REF`), Parl 2
+  écrit `eval_vs_gold/` : précision / rappel / F1, AUC et tableau par seuil (`thresholds.csv`).
+  `validation_sample.csv` (200 lignes, stratifiées sur `p_media`) sert à compléter ce gold.
+- Prompt : `src/media_prompts.py`. Le log de Parl 1 affiche les tokens YES/NO retenus et la fin du
+  chat template : à vérifier au premier run.
+- Reprise : `RESUME_ARRAY_ID=<ID> sbatch --array=1,3 sbatch_parl1_media_array.sh`.
 
 ## Code partagé (`src/`)
 

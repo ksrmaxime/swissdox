@@ -2,72 +2,56 @@
 """
 Prompt de la classification MEDIA REFERENCE (pipeline parlementaire, parl1).
 
-Question : le texte déposé d'un Vorstoss (colonne SubmittedText) fait-il
-référence à une COUVERTURE MÉDIATIQUE (article, reportage, émission, enquête
-journalistique) ?
+Méthode : LOGIT PROBE. Le modèle ne génère rien : on lit, au 1er token de sa
+réponse, la probabilité de "YES" contre "NO" (voir client_src.choice_logprobs).
+Le prompt doit donc se terminer par la question fermée, et la réponse attendue
+est un seul mot.
 
-  YES : "Laut einem Bericht der NZZ ...", "In den Medien war zu lesen, dass ...",
-        "Wie die SonntagsZeitung berichtete ...", "Selon la presse ..."
-  NO  : simple Medienmitteilung / communiqué du Bundesrat ou d'un office,
-        Vorstoss portant sur le Radio- und Fernsehgesetz, la SRG, la
-        Medienförderung, etc. (les médias comme OBJET politique, pas comme SOURCE)
+Question : le texte déposé d'un Vorstoss (SubmittedText) fait-il référence à une
+COUVERTURE MÉDIATIQUE ?
+  YES : "Laut einem Bericht der NZZ ...", "In den Medien war zu lesen, dass ..."
+  NO  : simple Medienmitteilung du Bundesrat ; Vorstoss SUR le Radio- und
+        Fernsehgesetz (les médias comme objet politique, pas comme source).
+
+Historique : v1 (génération JSON + evidence, test job 21852417) → précision 21 %
+sur 91 annotations : le modèle mettait YES dès qu'une source quelconque était
+citée et inventait des citations. Les faux positifs observés sont listés en NO.
 """
 from __future__ import annotations
 
 import pandas as pd
 
+# Graphies acceptées pour le 1er token de la réponse, par classe
+CHOICES = {
+    "YES": ["YES", "Yes", "yes"],
+    "NO": ["NO", "No", "no"],
+}
+
 SYSTEM_PROMPT = (
-    "You are a STRICT text classification system for Swiss parliamentary texts (German, French or Italian).\n"
-    "Your task is to detect whether a parliamentary intervention REFERS TO MEDIA COVERAGE, i.e. cites or "
-    "alludes to something reported by journalistic media as a source or trigger of the intervention.\n"
-    "Return ONLY valid JSON and nothing else.\n"
+    "You are a precise classifier of Swiss parliamentary texts (German, French or Italian). "
+    "You answer with a single word: YES or NO."
 )
 
-USER_TEMPLATE = """You are given the submitted text of a Swiss parliamentary intervention (Vorstoss / intervention parlementaire: motion, postulat, interpellation, question).
+USER_TEMPLATE = """Below is the text of a Swiss parliamentary intervention (Vorstoss: motion, postulat, interpellation, question).
 
-Decide whether the text REFERS TO MEDIA COVERAGE: does the author cite, quote or allude to something that was REPORTED BY JOURNALISTIC MEDIA (newspapers, magazines, online news sites, TV or radio programmes, news agencies, journalists' investigations)?
+TASK: Does the author refer to MEDIA COVERAGE, i.e. to something reported by journalistic media — a newspaper, magazine, news website, news agency, or a TV/radio news programme — or by "the media / the press" in general?
 
-━━━ THE CENTRAL TEST ━━━
-Ask: "Does the author point to a news report / press coverage as a source of information or as the trigger of the intervention?"
-— YES if the text explicitly says that something was reported, written, revealed, broadcast or discussed IN THE MEDIA / BY A MEDIA OUTLET.
-— NO if the media only appear as a policy SUBJECT, or if the "Bericht" / "communiqué" comes from a non-journalistic source.
+Answer YES when the text says that something was reported, written, revealed, broadcast or said IN or TO the media. Typical forms: "Laut einem Bericht der NZZ ...", "Wie der Tages-Anzeiger berichtete ...", "In den Medien war zu lesen, dass ...", "Medienberichten zufolge ...", "Gemäss Presseberichten ...", "Recherchen von SRF zeigen ...", "sagte zu den Medien", "in einem Interview mit der SonntagsZeitung", "selon la presse", "un article paru dans Le Temps", "selon la RTS". A short mention anywhere in the text is enough.
 
-━━━ YES — media coverage is referred to ━━━
-  • A named outlet reporting something: "Laut einem Bericht der NZZ ...", "Wie der Tages-Anzeiger berichtete ...", "Gemäss Blick ...", "Selon Le Temps ...", "La Tribune de Genève révèle que ..."
-  • Unnamed media: "In den Medien war zu lesen, dass ...", "Medienberichten zufolge ...", "Wie aus der Presse zu entnehmen ist ...", "Gemäss Presseberichten ...", "Die Medien berichteten ...", "selon la presse", "les médias ont relaté ...", "d'après des articles de presse ..."
-  • A TV or radio programme / broadcast report: "Die Sendung Kassensturz zeigte ...", "Wie die Rundschau aufdeckte ...", "Ein Beitrag von 10vor10 ...", "SRF berichtete ...", "Temps présent a montré ...", "selon la RTS ..."
-  • A journalistic investigation or revelation: "Recherchen des Beobachters zeigen ...", "Une enquête de la presse a révélé ..."
-  • An interview or statement GIVEN IN a media outlet and cited as such: "In einem Interview mit der SonntagsZeitung sagte Bundesrat X ...", "Dans une interview au Matin Dimanche, ..."
-  • A press article named as the trigger: "Ein Artikel in der Weltwoche vom 3. Mai ...", "Un article paru dans 24 heures ..."
-  • Reference to media reports also counts when it is brief, in a subordinate clause, or only one element among others in the text.
+Answer NO in all other cases, in particular:
+- the text cites another kind of source: a study, a statistic, a report of the Bundesrat or of an office, an audit report (EFK, GPK), a Botschaft, an earlier answer of the Bundesrat, a court ruling, a report of the UN/OECD/EU or of an NGO, a company's annual report, leaked documents or e-mails;
+- the text reports what a minister, an official, an office, a company or an expert said, without saying it was in the media;
+- an official communication: a Medienmitteilung / Pressemitteilung / communiqué de presse, a Medienkonferenz, a Mediensprecher / Pressesprecher / porte-parole;
+- vague publicity without naming media: "es ist bekannt geworden", "bekanntlich", "in der Öffentlichkeit", "on apprend que";
+- social media posts, advertising, websites;
+- the media are only the POLICY TOPIC: Radio- und Fernsehgesetz (RTVG), SRG SSR, Serafe/Billag fees, Medienförderung / Presseförderung, media concentration, press freedom.
 
-━━━ NO — not a reference to media coverage ━━━
-  • Official communication by authorities, NOT journalistic coverage: a Medienmitteilung / Pressemitteilung / communiqué de presse of the Bundesrat, a department, an office, a canton, a company or an association; a Medienkonferenz / conférence de presse held by authorities; a press release published on admin.ch.
-  • Media as POLICY SUBJECT: the Radio- und Fernsehgesetz (RTVG / LRTV), SRG SSR funding or mandate, Serafe / Billag fees, Medienförderung / Presseförderung / aide aux médias, media concentration, press freedom, Postzustellung von Zeitungen, Medienvielfalt, regulation of online platforms — unless the text ALSO cites a news report as a source.
-  • Non-journalistic "Berichte" / "rapports": a report of the Bundesrat, an administrative or audit report (EFK / CDF, GPK / CdG), a scientific study, a report by an NGO, an OECD or UN report, a court ruling, a statistical publication.
-  • Vague public debate without any reference to media: "in der Öffentlichkeit wird diskutiert", "es wurde bekannt, dass", "on apprend que", "de nombreuses voix s'élèvent" — NO unless media / press / an outlet / a programme is actually named or mentioned.
-  • Posts on social media by individuals or politicians (Twitter / X, Facebook, Instagram, TikTok), advertising campaigns, websites of companies or administrations.
-  • A media company only as an economic actor (e.g. a question about job cuts at Tamedia or Ringier, the business of Swisscom / Post) without citing its reporting.
-  • Media mentioned only as an addressee or in a hypothetical way ("the Federal Council should inform the media", "the press could be informed").
-
-━━━ DECISION STEPS ━━━
-1. Does the text mention media (newspaper, press, Medien, Presse, Zeitung, journal, TV/radio programme, a named outlet, journalist, Bericht/article/reportage)?  No → NO
-2. Is the "media" actually an official communication (Medienmitteilung, communiqué, Medienkonferenz) or a non-journalistic report?  Yes → NO (unless another passage cites real coverage)
-3. Are the media only the SUBJECT of the policy (RTVG, SRG, Medienförderung, Presseförderung ...)?  Yes → NO (unless another passage cites real coverage)
-4. Does the author refer to something reported / revealed / written / broadcast by journalistic media?  Yes → YES
-5. Still uncertain → NO
-
-Return ONLY this strict JSON:
-{{
-  "evidence": "<the shortest exact passage (max 25 words) from the text that refers to media coverage, or \\"\\" if none>",
-  "media_reference": "YES|NO"
-}}
-
-Text of the intervention:
-\"\"\"
+TEXT OF THE INTERVENTION:
+<<<
 {text}
-\"\"\"
-"""
+>>>
+
+Does this intervention refer to media coverage? Answer YES or NO."""
 
 
 def build_user_prompt(row: pd.Series, text_col: str) -> str:

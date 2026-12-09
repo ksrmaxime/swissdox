@@ -17,6 +17,7 @@
 #   parl_media_merged.{parquet,csv}  toutes les colonnes + MEDIA_REF, media_evidence, media_kw_flag
 #   summary_by_year.csv / summary_by_type.csv   part de YES
 #   validation_sample.csv           100 YES + 100 NO tirés au hasard (contrôle manuel)
+#   eval_vs_gold/                   précision / rappel vs data/parl_media_gold.csv (si présent)
 
 set -eo pipefail
 export PYTHONUNBUFFERED=1
@@ -46,6 +47,9 @@ export NUM_TASKS="${NUM_TASKS:-4}"   # = NUM_TASKS de sbatch_parl1_media_array.s
 echo "=== MERGE parl1 media array job ${PREV_JOB_ID} ==="
 echo "DATE=$(date -Is)"
 
-python3 scripts/parl2_media_merge.py --inbase "$INBASE" --outdir "$OUTDIR" --num_tasks "$NUM_TASKS"
+# Annotations manuelles (si le fichier existe) : évaluation automatique → eval_vs_gold/
+GOLD="${GOLD:-$WORKDIR/data/parl_media_gold.csv}"
+
+python3 scripts/parl2_media_merge.py --inbase "$INBASE" --outdir "$OUTDIR" --num_tasks "$NUM_TASKS" --gold "$GOLD"
 
 echo "Merge terminé. Résultats dans: $OUTDIR"
