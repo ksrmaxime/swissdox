@@ -3,8 +3,11 @@
 Pipeline parlementaire — étape 1 : classification MEDIA REFERENCE par LOGIT PROBE
 (Apertus-8B).
 
-Pour chaque Vorstoss (une ligne = un ID), le modèle lit SubmittedText et la
-question fermée « fait-il référence à une couverture médiatique ? ». Aucune
+Pour chaque Vorstoss (une ligne = un ID), le modèle lit le texte et la
+question fermée « fait-il référence à une couverture médiatique ? ».
+Texte lu : SubmittedText ; pour les Motions et Postulats (--reason_types),
+SubmittedText + la Begründung (--reason_col, défaut ReasonText), car le
+SubmittedText de ces Vorstösse ne contient que la demande, sans justification. Aucune
 réponse n'est générée : un seul forward pass donne, au 1er token de la réponse,
 la probabilité de YES et de NO (src/client_src.py, choice_logprobs).
 
@@ -19,6 +22,8 @@ Output : <output_base>_task<N>.{parquet,csv} — toutes les colonnes d'origine +
                           réponses ; si faible, le modèle voulait répondre autre
                           chose (prompt / chat template à vérifier)
            media_kw_flag  1/0 : simple flag par mots-clés (comparaison / validation)
+           text_used      "submitted" ou "submitted+reason" (texte réellement lu)
+           probe_text_chars  longueur du texte lu (caractères)
 
 Même mécanique que step3a_stance_array.py : découpage en tâches d'array,
 checkpoint toutes les N minutes, reprise automatique, écriture atomique.
@@ -66,6 +71,22 @@ def media_keyword_flag(text) -> int:
     return int(bool(_MEDIA_KW.search(str(text))))
 
 
+def build_probe_text(df: pd.DataFrame, text_col: str, reason_col: str, reason_types: list[str],
+                     type_col: str = "BusinessTypeName", max_chars: int = 18000):
+    """Texte envoyé au modèle. Motions / Postulats : demande + Begründung."""
+    sub = df[text_col].fillna("").astype(str).str.strip()
+    rea = df[reason_col].fillna("").astype(str).str.strip()
+    use_reason = df[type_col].isin(reason_types) & (rea != "")
+    text = sub.where(~use_reason,
+                     (sub + "\n\nBegründung / Développement :\n" + rea).str.strip())
+    used = pd.Series("submitted", index=df.index).where(~use_reason, "submitted+reason")
+    long = text.str.len() > max_chars
+    if long.any():
+        print(f"[parl1] {int(long.sum())} textes > {max_chars} caractères : tronqués (début conservé)", flush=True)
+        text = text.where(~long, text.str.slice(0, max_chars))
+    return text.where(text != "", pd.NA), used
+
+
 def probs_from_logps(lp_yes: np.ndarray, lp_no: np.ndarray):
     """p_media = P(YES)/(P(YES)+P(NO)) calculé de façon stable ; p_mass = P(YES)+P(NO)."""
     p_media = 1.0 / (1.0 + np.exp(lp_no - lp_yes))
@@ -93,6 +114,12 @@ def main() -> int:
 
     ap.add_argument("--text_col", default="SubmittedText")
     ap.add_argument("--id_col", default="ID", help="Identifiant unique d'un Vorstoss")
+    ap.add_argument("--reason_col", default="ReasonText",
+                    help="Colonne de la Begründung (ajoutée au texte pour --reason_types)")
+    ap.add_argument("--reason_types", default="Motion,Postulat",
+                    help="Types de Vorstoss (BusinessTypeName) pour lesquels la Begründung est ajoutée")
+    ap.add_argument("--type_col", default="BusinessTypeName")
+    ap.add_argument("--max_text_chars", type=int, default=18000)
 
     ap.add_argument("--batch_size", type=int, default=8)
     ap.add_argument("--threshold", type=float, default=0.5, help="MEDIA_REF = YES si p_media >= seuil")
@@ -126,9 +153,11 @@ def main() -> int:
 
     # ── Lecture ───────────────────────────────────────────────────────────────
     df = pd.read_parquet(args.input) if args.input.endswith(".parquet") else pd.read_csv(args.input, low_memory=False)
-    for c in (args.text_col, args.id_col):
+    for c in (args.text_col, args.id_col, args.reason_col, args.type_col):
         if c not in df.columns:
-            raise KeyError(f"Colonne manquante dans {args.input} : {c}")
+            near = [x for x in df.columns if "reason" in x.lower() or "begr" in x.lower()]
+            raise KeyError(f"Colonne manquante dans {args.input} : {c}. "
+                           f"Colonnes proches trouvées : {near or 'aucune'} (option --reason_col)")
     if df[args.id_col].duplicated().any():
         raise ValueError(f"{int(df[args.id_col].duplicated().sum())} {args.id_col} en double dans l'input")
 
@@ -166,12 +195,19 @@ def main() -> int:
         if col not in df.columns:
             df[col] = np.nan
         df[col] = df[col].astype("float64")
-    df["media_kw_flag"] = df[args.text_col].map(media_keyword_flag).astype("int8")
+    reason_types = [t.strip() for t in args.reason_types.split(",") if t.strip()]
+    probe_text, df["text_used"] = build_probe_text(df, args.text_col, args.reason_col, reason_types,
+                                                   type_col=args.type_col, max_chars=args.max_text_chars)
+    df["probe_text_chars"] = probe_text.fillna("").str.len().astype("int32")
+    df["media_kw_flag"] = probe_text.map(media_keyword_flag).astype("int8")
 
-    text = df[args.text_col]
-    send_mask = text.notna() & (text.astype(str).str.strip() != "")
+    send_mask = probe_text.notna()
     print(f"[parl1] {int(send_mask.sum()):,} Vorstösse avec texte / {len(df):,} "
-          f"({int((~send_mask).sum())} sans SubmittedText → MEDIA_REF = NA)", flush=True)
+          f"({int((~send_mask).sum())} sans texte → MEDIA_REF = NA)", flush=True)
+    print(f"[parl1] Begründung ajoutée pour {reason_types} : "
+          f"{int((df['text_used'] == 'submitted+reason').sum()):,} Vorstösse", flush=True)
+    PROBE_COL = "__probe_text"
+    df[PROBE_COL] = probe_text
 
     # ── Modèle et tokens de réponse ───────────────────────────────────────────
     client = TransformersClient(LLMConfig(
@@ -195,7 +231,7 @@ def main() -> int:
     t0 = last_ckpt = time.time()
     for b, s in enumerate(range(0, total, args.batch_size)):
         idx = todo[s:s + args.batch_size]
-        prompts = [media_prompts.build_user_prompt(df.loc[i], args.text_col) for i in idx]
+        prompts = [media_prompts.build_user_prompt(df.loc[i], PROBE_COL) for i in idx]
         res = client.choice_logprobs(media_prompts.SYSTEM_PROMPT, prompts, choice_ids,
                                      max_input_tokens=args.max_input_tokens)
         lp_yes = np.array([r["YES"] for r in res])
@@ -218,6 +254,7 @@ def main() -> int:
             print(f"[parl1] checkpoint → {checkpoint_path}", flush=True)
 
     df["MEDIA_REF"] = label_from_p(df["p_media"], args.threshold)
+    df = df.drop(columns=[PROBE_COL])
 
     # Écriture atomique : le .parquet final marque la tâche comme terminée
     df.to_csv(csv_path + ".partial", index=False)

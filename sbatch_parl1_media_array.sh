@@ -18,6 +18,7 @@
 # Usage  : sbatch sbatch_parl1_media_array.sh [MAX_ROWS]
 # Test   : sbatch sbatch_parl1_media_array.sh 200     (200 Vorstösse tirés au hasard, seed fixe)
 # Input  : data/ALL_INTERV_PARL_DE_+_RESP_ALL_DEPT.csv  (autre fichier : INPUT=<chemin> sbatch ...)
+#          doit contenir ReasonText (Begründung, lue pour Motions / Postulats ; autre nom : REASON_COL=<col>)
 # Output : data/output/parl1_media_array_job<ARRAY_ID>/parl_media_task*.parquet
 #
 # REPRISE d'une ou plusieurs tâches interrompues :
@@ -101,6 +102,8 @@ python scripts/parl1_media_array.py \
   --trust_remote_code \
   --text_col SubmittedText \
   --id_col ID \
+  --reason_col "${REASON_COL:-ReasonText}" \
+  --reason_types "Motion,Postulat" \
   --batch_size 8 \
   --threshold "$THRESHOLD" \
   --num_tasks "$NUM_TASKS" \

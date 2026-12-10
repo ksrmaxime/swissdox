@@ -55,6 +55,9 @@ forward pass donne, au 1er token de sa réponse, P(YES) et P(NO) →
 | Parl 2 – Fusion + résumés + évaluation (soumis automatiquement) | `sbatch_parl2_media_merge.sh <ARRAY_ID>` | `scripts/parl2_media_merge.py` | `parl2_media_merge_job<ID>/parl_media_merged.{parquet,csv}` |
 
 - Input : `data/ALL_INTERV_PARL_DE_+_RESP_ALL_DEPT.csv` (autre fichier : `INPUT=<chemin> sbatch …`).
+- Texte lu : `SubmittedText`. Pour les **Motions et Postulats**, `SubmittedText` ne contient que la
+  demande : le modèle lit `SubmittedText` + la Begründung (`ReasonText`, autre nom : `REASON_COL=<col>`).
+  Colonne `text_used` = `submitted` / `submitted+reason`.
 - Test : `sbatch sbatch_parl1_media_array.sh 200` — toujours les mêmes 200 Vorstösse (seed 42),
   donc comparable d'une version du prompt à l'autre.
 - Colonnes ajoutées : `p_media`, `MEDIA_REF`, `logp_yes`, `logp_no`, `p_mass` (P(YES)+P(NO) :

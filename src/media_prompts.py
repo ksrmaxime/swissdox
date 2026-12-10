@@ -32,7 +32,7 @@ SYSTEM_PROMPT = (
     "You answer with a single word: YES or NO."
 )
 
-USER_TEMPLATE = """Below is the text of a Swiss parliamentary intervention (Vorstoss: motion, postulat, interpellation, question).
+USER_TEMPLATE = """Below is the text of a Swiss parliamentary intervention (Vorstoss: motion, postulat, interpellation, question). For motions and postulates, the text contains the request followed by its justification (Begründung / Développement): a reference to media coverage in the justification counts.
 
 TASK: Does the author refer to MEDIA COVERAGE, i.e. to something reported by journalistic media — a newspaper, magazine, news website, news agency, or a TV/radio news programme — or by "the media / the press" in general?
 
