@@ -36,3 +36,7 @@ notebooks/
 
 # Archives locales
 OLD/
+
+# Annotations manuelles (gold) : versionnées, jamais générées par le code
+!gold/
+!gold/*.csv

@@ -61,9 +61,12 @@ forward pass donne, au 1er token de sa réponse, P(YES) et P(NO) →
   proche de 1 = le modèle répond bien YES/NO), `media_kw_flag` (flag mots-clés, pour comparaison).
 - Seuil : changeable sans relancer le GPU :
   `python scripts/parl2_media_merge.py --inbase data/output/parl1_media_array_job<ID>/parl_media --outdir <dossier> --threshold 0.8`.
-- Validation : si `data/parl_media_gold.csv` existe (colonnes `ID`, `MANUAL_MEDIA_REF`), Parl 2
+- Validation : si `gold/parl_media_gold_MANUAL_test200.csv` existe (colonnes `ID`, `MANUAL_MEDIA_REF`), Parl 2
   écrit `eval_vs_gold/` : précision / rappel / F1, AUC et tableau par seuil (`thresholds.csv`).
   `validation_sample.csv` (200 lignes, stratifiées sur `p_media`) sert à compléter ce gold.
+  **Annotations manuelles : toujours les ranger dans `gold/` sous un nom `*_MANUAL_*.csv`** (versionné
+  par git). Ne jamais annoter directement le `validation_sample.csv` de `data/output/` : il est
+  régénéré à chaque run et la synchronisation depuis Curnagl l'écrase. Autre fichier gold : `GOLD=<chemin> sbatch …`.
 - Prompt : `src/media_prompts.py`. Le log de Parl 1 affiche les tokens YES/NO retenus et la fin du
   chat template : à vérifier au premier run.
 - Reprise : `RESUME_ARRAY_ID=<ID> sbatch --array=1,3 sbatch_parl1_media_array.sh`.
