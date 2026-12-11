@@ -49,8 +49,6 @@ from src.runner_src import save_atomic
 
 import media_prompts
 
-PROBE_COLS = ["logp_yes", "logp_no", "p_media", "p_mass"]
-
 
 # ── Flag simple par mots-clés (pour comparer avec le LLM, pas pour classer) ──
 _MEDIA_KW = re.compile(
@@ -82,7 +80,7 @@ def build_probe_text(df: pd.DataFrame, text_col: str, reason_col: str, reason_ty
     used = pd.Series("submitted", index=df.index).where(~use_reason, "submitted+reason")
     long = text.str.len() > max_chars
     if long.any():
-        print(f"[parl1] {int(long.sum())} textes > {max_chars} caractères : tronqués (début conservé)", flush=True)
+        print(f"[probe] {int(long.sum())} textes > {max_chars} caractères : tronqués (début conservé)", flush=True)
         text = text.where(~long, text.str.slice(0, max_chars))
     return text.where(text != "", pd.NA), used
 
@@ -101,7 +99,28 @@ def label_from_p(p: pd.Series, threshold: float) -> pd.Series:
     return lab
 
 
-def main() -> int:
+# ── Spécification d'une question (colonnes, prompt, mots-clés) ───────────────
+# parl1 (médias) utilise MEDIA_SPEC ; parl3 (bureaucracy bashing) appelle main()
+# avec sa propre spec : même code, seules les colonnes et le prompt changent.
+MEDIA_SPEC = dict(
+    tag="parl1",
+    prompts=media_prompts,
+    score="p_media",          # P(YES) / (P(YES) + P(NO))
+    label="MEDIA_REF",        # YES / NO au seuil
+    lp_yes="logp_yes",
+    lp_no="logp_no",
+    mass="p_mass",
+    kw_col="media_kw_flag",
+    kw_fn=media_keyword_flag,
+)
+
+
+def main(spec: dict = MEDIA_SPEC) -> int:
+    T = spec["tag"]
+    P = spec["prompts"]
+    SC, LAB, LPY, LPN, MASS, KW = (spec["score"], spec["label"], spec["lp_yes"],
+                                   spec["lp_no"], spec["mass"], spec["kw_col"])
+    PROBE_COLS = [LPY, LPN, SC, MASS]
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
     ap.add_argument("--output_base", required=True)
@@ -122,7 +141,7 @@ def main() -> int:
     ap.add_argument("--max_text_chars", type=int, default=18000)
 
     ap.add_argument("--batch_size", type=int, default=8)
-    ap.add_argument("--threshold", type=float, default=0.5, help="MEDIA_REF = YES si p_media >= seuil")
+    ap.add_argument("--threshold", type=float, default=0.5, help="label = YES si score >= seuil")
     ap.add_argument("--max_input_tokens", type=int, default=7168)
     ap.add_argument("--max_rows", type=int, default=None,
                     help="Test : N Vorstösse tirés au hasard (seed 42). Si omis, tout le fichier.")
@@ -148,7 +167,7 @@ def main() -> int:
     Path(parquet_path).parent.mkdir(parents=True, exist_ok=True)
 
     if Path(parquet_path).exists():
-        print(f"[parl1] Tâche déjà terminée ({parquet_path} existe) : rien à faire.", flush=True)
+        print(f"[{T}] Tâche déjà terminée ({parquet_path} existe) : rien à faire.", flush=True)
         return 0
 
     # ── Lecture ───────────────────────────────────────────────────────────────
@@ -172,7 +191,7 @@ def main() -> int:
     if task_id is not None and num_tasks is not None:
         chunk = math.ceil(len(df) / num_tasks)
         start, end = task_id * chunk, min((task_id + 1) * chunk, len(df))
-        print(f"[parl1] Array task {task_id}/{num_tasks} — lignes {start}:{end} ({end - start} Vorstösse)", flush=True)
+        print(f"[{T}] Array task {task_id}/{num_tasks} — lignes {start}:{end} ({end - start} Vorstösse)", flush=True)
         df = df.iloc[start:end].copy()
     df = df.reset_index(drop=True)
 
@@ -187,8 +206,8 @@ def main() -> int:
                 f"({len(ckpt)} lignes vs {len(df)}). Mêmes INPUT / NUM_TASKS / MAX_ROWS que le run "
                 f"d'origine ? Sinon, supprimer ce checkpoint."
             )
-        n_done = int(ckpt["p_media"].notna().sum()) if "p_media" in ckpt.columns else 0
-        print(f"[parl1] Checkpoint trouvé : reprise ({n_done:,} Vorstösse déjà classés sur {len(ckpt):,})", flush=True)
+        n_done = int(ckpt[SC].notna().sum()) if SC in ckpt.columns else 0
+        print(f"[{T}] Checkpoint trouvé : reprise ({n_done:,} Vorstösse déjà classés sur {len(ckpt):,})", flush=True)
         df = ckpt
 
     for col in PROBE_COLS:
@@ -199,12 +218,12 @@ def main() -> int:
     probe_text, df["text_used"] = build_probe_text(df, args.text_col, args.reason_col, reason_types,
                                                    type_col=args.type_col, max_chars=args.max_text_chars)
     df["probe_text_chars"] = probe_text.fillna("").str.len().astype("int32")
-    df["media_kw_flag"] = probe_text.map(media_keyword_flag).astype("int8")
+    df[KW] = probe_text.map(spec["kw_fn"]).astype("int8")
 
     send_mask = probe_text.notna()
-    print(f"[parl1] {int(send_mask.sum()):,} Vorstösse avec texte / {len(df):,} "
-          f"({int((~send_mask).sum())} sans texte → MEDIA_REF = NA)", flush=True)
-    print(f"[parl1] Begründung ajoutée pour {reason_types} : "
+    print(f"[{T}] {int(send_mask.sum()):,} Vorstösse avec texte / {len(df):,} "
+          f"({int((~send_mask).sum())} sans texte → {LAB} = NA)", flush=True)
+    print(f"[{T}] Begründung ajoutée pour {reason_types} : "
           f"{int((df['text_used'] == 'submitted+reason').sum()):,} Vorstösse", flush=True)
     PROBE_COL = "__probe_text"
     df[PROBE_COL] = probe_text
@@ -217,43 +236,43 @@ def main() -> int:
     if args.backend == "dummy":
         choice_ids = {"YES": [1], "NO": [2]}
     else:
-        choice_ids = client.resolve_choice_tokens(media_prompts.SYSTEM_PROMPT, media_prompts.CHOICES)
+        choice_ids = client.resolve_choice_tokens(P.SYSTEM_PROMPT, P.CHOICES)
         for lab, tids in choice_ids.items():
-            print(f"[parl1] Tokens {lab} : {tids} = {[client.tok.decode([t]) for t in tids]}", flush=True)
-        demo = client.render_chat(media_prompts.SYSTEM_PROMPT, "…")
-        print(f"[parl1] Fin du prompt envoyé au modèle (chat template) : {demo[-160:]!r}", flush=True)
+            print(f"[{T}] Tokens {lab} : {tids} = {[client.tok.decode([t]) for t in tids]}", flush=True)
+        demo = client.render_chat(P.SYSTEM_PROMPT, "…")
+        print(f"[{T}] Fin du prompt envoyé au modèle (chat template) : {demo[-160:]!r}", flush=True)
 
     # ── Boucle par batch, avec checkpoint ─────────────────────────────────────
-    todo = df.index[send_mask & df["p_media"].isna()].tolist()
+    todo = df.index[send_mask & df[SC].isna()].tolist()
     total = len(todo)
-    print(f"[parl1] {total:,} Vorstösse à classer, batch_size={args.batch_size}, "
+    print(f"[{T}] {total:,} Vorstösse à classer, batch_size={args.batch_size}, "
           f"checkpoint toutes les {args.checkpoint_minutes:g} min", flush=True)
     t0 = last_ckpt = time.time()
     for b, s in enumerate(range(0, total, args.batch_size)):
         idx = todo[s:s + args.batch_size]
-        prompts = [media_prompts.build_user_prompt(df.loc[i], PROBE_COL) for i in idx]
-        res = client.choice_logprobs(media_prompts.SYSTEM_PROMPT, prompts, choice_ids,
+        prompts = [P.build_user_prompt(df.loc[i], PROBE_COL) for i in idx]
+        res = client.choice_logprobs(P.SYSTEM_PROMPT, prompts, choice_ids,
                                      max_input_tokens=args.max_input_tokens)
         lp_yes = np.array([r["YES"] for r in res])
         lp_no = np.array([r["NO"] for r in res])
-        p_media, p_mass = probs_from_logps(lp_yes, lp_no)
-        df.loc[idx, "logp_yes"] = lp_yes
-        df.loc[idx, "logp_no"] = lp_no
-        df.loc[idx, "p_media"] = p_media
-        df.loc[idx, "p_mass"] = p_mass
+        p_yes, p_mass = probs_from_logps(lp_yes, lp_no)
+        df.loc[idx, LPY] = lp_yes
+        df.loc[idx, LPN] = lp_no
+        df.loc[idx, SC] = p_yes
+        df.loc[idx, MASS] = p_mass
 
         done = min(s + args.batch_size, total)
         if (b + 1) % 25 == 0 or done == total:
             el = time.time() - t0
             rate = done / el if el > 0 else 0.0
             eta = (total - done) / rate / 3600 if rate > 0 else float("nan")
-            print(f"[parl1] {done:,}/{total:,} | {rate * 3600:,.0f} Vorstösse/h | reste ≈ {eta:.1f} h", flush=True)
+            print(f"[{T}] {done:,}/{total:,} | {rate * 3600:,.0f} Vorstösse/h | reste ≈ {eta:.1f} h", flush=True)
         if time.time() - last_ckpt >= args.checkpoint_minutes * 60:
             save_atomic(df, checkpoint_path)
             last_ckpt = time.time()
-            print(f"[parl1] checkpoint → {checkpoint_path}", flush=True)
+            print(f"[{T}] checkpoint → {checkpoint_path}", flush=True)
 
-    df["MEDIA_REF"] = label_from_p(df["p_media"], args.threshold)
+    df[LAB] = label_from_p(df[SC], args.threshold)
     df = df.drop(columns=[PROBE_COL])
 
     # Écriture atomique : le .parquet final marque la tâche comme terminée
@@ -263,12 +282,12 @@ def main() -> int:
     if Path(checkpoint_path).exists():
         Path(checkpoint_path).unlink()
 
-    n_cls = int(df["p_media"].notna().sum())
-    n_yes = int((df["MEDIA_REF"] == "YES").sum())
-    print(f"[parl1] Saved: {parquet_path} | YES={n_yes:,} / {n_cls:,} (seuil {args.threshold})", flush=True)
+    n_cls = int(df[SC].notna().sum())
+    n_yes = int((df[LAB] == "YES").sum())
+    print(f"[{T}] Saved: {parquet_path} | YES={n_yes:,} / {n_cls:,} (seuil {args.threshold})", flush=True)
     if n_cls:
-        print(f"[parl1] p_media : {df['p_media'].describe()[['mean', '25%', '50%', '75%']].round(3).to_dict()}", flush=True)
-        print(f"[parl1] p_mass  : médiane {df['p_mass'].median():.3f} | min {df['p_mass'].min():.3f} "
+        print(f"[{T}] {SC} : {df[SC].describe()[['mean', '25%', '50%', '75%']].round(3).to_dict()}", flush=True)
+        print(f"[{T}] {MASS}  : médiane {df[MASS].median():.3f} | min {df[MASS].min():.3f} "
               f"(proche de 1 = le modèle répond bien YES/NO)", flush=True)
     return 0
 

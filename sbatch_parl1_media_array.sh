@@ -26,8 +26,11 @@
 #   → même dossier, chaque tâche repart de son checkpoint (toutes les 10 min).
 #   Garder les mêmes INPUT / MAX_ROWS / NUM_TASKS que le run d'origine.
 #
-# Le merge (sbatch_parl2_media_merge.sh) est soumis AUTOMATIQUEMENT par la
-# 1re tâche de l'array : rien à lancer à la main.
+# CHAÎNE AUTOMATIQUE (rien à lancer à la main) :
+#   parl1 (cet array, médias) → parl2 (merge médias) → parl3 (array bureaucracy bashing)
+#   → parl4 (merge bureaucracy). Même MAX_ROWS et même INPUT tout au long de la chaîne.
+#   Pour s'arrêter après parl2 : CHAIN_PARL3=0 sbatch sbatch_parl1_media_array.sh [MAX_ROWS]
+# Seuils médias : MEDIA_THRESHOLD (défaut 0.15) et MEDIA_THRESHOLD_MP (Motions/Postulats, défaut 0.25).
 
 set -eo pipefail
 export PYTHONUNBUFFERED=1
@@ -70,7 +73,8 @@ MODEL_PATH=/reference/LLM/swiss-ai/Apertus-8B-Instruct-2509
 DTYPE=bf16
 BACKEND=transformers   # le logit probe ne fonctionne qu'avec transformers
 NUM_TASKS=4  # nombre TOTAL de tâches (= --array=0-3) ; ne pas changer pour une reprise
-THRESHOLD="${THRESHOLD:-0.5}"  # MEDIA_REF = YES si p_media >= seuil (modifiable ensuite au merge)
+MEDIA_THRESHOLD="${MEDIA_THRESHOLD:-0.15}"        # seuil des Interpellations / Fragen / Anfragen
+MEDIA_THRESHOLD_MP="${MEDIA_THRESHOLD_MP:-0.25}"  # seuil des Motions / Postulats (appliqué au merge)
 
 MAX_ROWS_ARGS=()
 if [ -n "$MAX_ROWS" ]; then
@@ -83,7 +87,11 @@ fi
 # relancer la tâche avec RESUME_ARRAY_ID (un nouveau merge est soumis), puis
 # scancel l'ancien merge.
 if [ "${SLURM_ARRAY_TASK_ID}" = "${SLURM_ARRAY_TASK_MIN:-0}" ]; then
-    MERGE_MSG=$(NUM_TASKS="$NUM_TASKS" sbatch --dependency=afterok:${SLURM_ARRAY_JOB_ID} \
+    # env -u RESUME_ARRAY_ID : la variable de reprise ne doit pas se propager dans la chaîne
+    MERGE_MSG=$(env -u RESUME_ARRAY_ID NUM_TASKS="$NUM_TASKS" \
+        MEDIA_THRESHOLD="$MEDIA_THRESHOLD" MEDIA_THRESHOLD_MP="$MEDIA_THRESHOLD_MP" \
+        CHAIN_PARL3="${CHAIN_PARL3:-1}" CHAIN_MAX_ROWS="$MAX_ROWS" CHAIN_INPUT="$INPUT" \
+        sbatch --dependency=afterok:${SLURM_ARRAY_JOB_ID} \
         "$WORKDIR/sbatch_parl2_media_merge.sh" "$RUN_ID") \
         && echo "[INFO] Merge soumis automatiquement : ${MERGE_MSG}" \
         || echo "[WARN] Soumission automatique du merge impossible. À la main : sbatch sbatch_parl2_media_merge.sh ${RUN_ID}"
@@ -105,7 +113,7 @@ python scripts/parl1_media_array.py \
   --reason_col "${REASON_COL:-ReasonText}" \
   --reason_types "Motion,Postulat" \
   --batch_size 8 \
-  --threshold "$THRESHOLD" \
+  --threshold "$MEDIA_THRESHOLD" \
   --num_tasks "$NUM_TASKS" \
   ${MAX_ROWS_ARGS[@]+"${MAX_ROWS_ARGS[@]}"}
 

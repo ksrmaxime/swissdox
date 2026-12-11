@@ -9,15 +9,16 @@
 #SBATCH --mail-user=maxime.kaiser@unil.ch
 #SBATCH --mail-type=END,FAIL
 
-# PIPELINE PARLEMENTAIRE — étape 2 : fusion des tâches de parl1 + résumé.
-# Soumis automatiquement par sbatch_parl1_media_array.sh. À la main :
+# PIPELINE PARLEMENTAIRE — étape 2 : fusion des tâches de parl1 + résumé + évaluation.
+# Soumis automatiquement par sbatch_parl1_media_array.sh ; à la fin, soumet parl3
+# (bureaucracy bashing) si CHAIN_PARL3=1 (posé par parl1). À la main (sans chaîne) :
 #   sbatch sbatch_parl2_media_merge.sh <ARRAY_ID de parl1>
 #
 # Output : data/output/parl2_media_merge_job<ID>/
-#   parl_media_merged.{parquet,csv}  toutes les colonnes + MEDIA_REF, media_evidence, media_kw_flag
+#   parl_media_merged.{parquet,csv}  toutes les colonnes + p_media, MEDIA_REF, media_kw_flag
 #   summary_by_year.csv / summary_by_type.csv   part de YES
-#   validation_sample.csv           100 YES + 100 NO tirés au hasard (contrôle manuel)
-#   eval_vs_gold/                   précision / rappel vs gold/parl_media_gold_MANUAL_test200.csv (si présent)
+#   validation_sample.csv           200 lignes stratifiées sur p_media (contrôle manuel)
+#   eval_vs_gold/                   précision / rappel (bruts et pondérés) vs gold/
 
 set -eo pipefail
 export PYTHONUNBUFFERED=1
@@ -48,8 +49,28 @@ echo "=== MERGE parl1 media array job ${PREV_JOB_ID} ==="
 echo "DATE=$(date -Is)"
 
 # Annotations manuelles (si le fichier existe) : évaluation automatique → eval_vs_gold/
-GOLD="${GOLD:-$WORKDIR/gold/parl_media_gold_MANUAL_test200.csv}"
+# Gold de référence : 500 lignes stratifiées, annotées sur le texte complet (Begründung comprise).
+# (Le gold test200 a été annoté sans Begründung : à n'ajouter qu'explicitement, GOLD=a.csv,b.csv)
+GOLD="${GOLD:-$WORKDIR/gold/parl_media_gold_MANUAL_v2_500.csv}"
 
-python3 scripts/parl2_media_merge.py --inbase "$INBASE" --outdir "$OUTDIR" --num_tasks "$NUM_TASKS" --gold "$GOLD"
+# Seuils de décision, calibrés sur gold/parl_media_gold_MANUAL_v2_500.csv (run 21978334, prompt actuel) :
+#   0.15 pour Interpellations / Fragen / Anfragen ; 0.25 pour Motions / Postulats (Begründung longue).
+# À recalibrer si le prompt change. Autres valeurs : MEDIA_THRESHOLD=… MEDIA_THRESHOLD_MP=… sbatch …
+MEDIA_THRESHOLD="${MEDIA_THRESHOLD:-0.15}"
+MEDIA_THRESHOLD_MP="${MEDIA_THRESHOLD_MP:-0.25}"
+echo "Seuils : ${MEDIA_THRESHOLD} (autres types) / ${MEDIA_THRESHOLD_MP} (Motions, Postulats)"
+
+python3 scripts/parl2_media_merge.py --inbase "$INBASE" --outdir "$OUTDIR" --num_tasks "$NUM_TASKS" --gold "$GOLD" \
+    --threshold "$MEDIA_THRESHOLD" --threshold_mp "$MEDIA_THRESHOLD_MP"
 
 echo "Merge terminé. Résultats dans: $OUTDIR"
+
+# ── CHAÎNE : lancement de parl3 (bureaucracy bashing) ────────────────────────
+if [ "${CHAIN_PARL3:-0}" = "1" ]; then
+    P3_ARGS=()
+    if [ -n "${CHAIN_MAX_ROWS:-}" ]; then P3_ARGS=("$CHAIN_MAX_ROWS"); fi
+    P3_MSG=$(env -u RESUME_ARRAY_ID -u CHAIN_PARL3 -u NUM_TASKS INPUT="${CHAIN_INPUT:-$WORKDIR/data/ALL_INTERV_PARL_DE_+_RESP_ALL_DEPT.csv}" \
+        sbatch "$WORKDIR/sbatch_parl3_bureau_array.sh" ${P3_ARGS[@]+"${P3_ARGS[@]}"}) \
+        && echo "[INFO] parl3 (bureaucracy bashing) soumis automatiquement : ${P3_MSG}" \
+        || echo "[WARN] Soumission de parl3 impossible. À la main : sbatch sbatch_parl3_bureau_array.sh ${CHAIN_MAX_ROWS:-}"
+fi

@@ -62,17 +62,50 @@ forward pass donne, au 1er token de sa réponse, P(YES) et P(NO) →
   donc comparable d'une version du prompt à l'autre.
 - Colonnes ajoutées : `p_media`, `MEDIA_REF`, `logp_yes`, `logp_no`, `p_mass` (P(YES)+P(NO) :
   proche de 1 = le modèle répond bien YES/NO), `media_kw_flag` (flag mots-clés, pour comparaison).
+- **Seuils retenus (calibrés sur le gold de 500, run 21978334)** : `p_media` ≥ 0.15 pour Interpellations /
+  Fragen / Anfragen, ≥ 0.25 pour Motions / Postulats (défauts de `sbatch_parl2_media_merge.sh`,
+  `MEDIA_THRESHOLD` / `MEDIA_THRESHOLD_MP`). Précision pondérée 0.76, rappel 0.70 (gold v2 corrigé). **À recalibrer si le prompt change.**
 - Seuil : changeable sans relancer le GPU :
   `python scripts/parl2_media_merge.py --inbase data/output/parl1_media_array_job<ID>/parl_media --outdir <dossier> --threshold 0.8`.
 - Validation : si `gold/parl_media_gold_MANUAL_test200.csv` existe (colonnes `ID`, `MANUAL_MEDIA_REF`), Parl 2
   écrit `eval_vs_gold/` : précision / rappel / F1, AUC et tableau par seuil (`thresholds.csv`).
   `validation_sample.csv` (200 lignes, stratifiées sur `p_media`) sert à compléter ce gold.
+  Gold actuels : `gold/parl_media_gold_MANUAL_test200.csv` (91 lignes, test v1) et
+  `gold/parl_media_gold_MANUAL_v2_500.csv` (500 lignes stratifiées sur `p_media` × type, tirées du run
+  `parl2_media_merge_job21981648`, annotation à l'aveugle). Son fichier `*_KEY.csv` contient strate, poids
+  et `p_media` : l'évaluation l'utilise pour des précision / rappel **pondérés** (`thresholds_weighted.csv`)
+  et la part réelle estimée de Vorstösse avec référence médiatique par type (`prevalence_weighted.csv`).
+  Plusieurs gold : `GOLD=fichier1.csv,fichier2.csv`.
   **Annotations manuelles : toujours les ranger dans `gold/` sous un nom `*_MANUAL_*.csv`** (versionné
   par git). Ne jamais annoter directement le `validation_sample.csv` de `data/output/` : il est
   régénéré à chaque run et la synchronisation depuis Curnagl l'écrase. Autre fichier gold : `GOLD=<chemin> sbatch …`.
 - Prompt : `src/media_prompts.py`. Le log de Parl 1 affiche les tokens YES/NO retenus et la fin du
   chat template : à vérifier au premier run.
 - Reprise : `RESUME_ARRAY_ID=<ID> sbatch --array=1,3 sbatch_parl1_media_array.sh`.
+
+## Pipeline parlementaire – bureaucracy bashing (parl3 / parl4)
+
+Question : l'auteur d'un Vorstoss utilise-t-il une **critique générale de la bureaucratie**
+(bureaucratie, paperasse / charge administrative, État trop gros, surréglementation) pour
+justifier son argumentation ou expliquer un problème ? Même méthode (logit probe Apertus-8B),
+même texte lu que parl1 (Motions / Postulats : demande + Begründung). Prompt : `src/bureau_prompts.py`.
+
+| Étape | sbatch | Script | Sortie (`data/output/…`) |
+|---|---|---|---|
+| Parl 3 – Logit probe (array 4 GPU) | `sbatch sbatch_parl3_bureau_array.sh [MAX_ROWS]` | `scripts/parl3_bureau_array.py` | `parl3_bureau_array_job<ARRAY_ID>/parl_bureau_task*.parquet` |
+| Parl 4 – Fusion + résumés + évaluation (automatique) | `sbatch_parl4_bureau_merge.sh <ARRAY_ID>` | `scripts/parl4_bureau_merge.py` | `parl4_bureau_merge_job<ID>/parl_bureau_merged.{parquet,csv}` |
+
+- Colonnes : `p_bureau`, `BUREAU_REF`, `bureau_logp_yes`, `bureau_logp_no`, `bureau_p_mass`, `bureau_kw_flag`.
+- Seuil **provisoire** 0.5 (`BUREAU_THRESHOLD`, `BUREAU_THRESHOLD_MP`) : à calibrer sur un gold
+  `gold/parl_bureau_gold_MANUAL_v1_500.csv` (+ `_KEY.csv`), colonne `MANUAL_BUREAU_REF` (`BUREAU_GOLD=…`).
+- Code partagé : parl3 = `parl1_media_array.main()` avec une autre « spec » ; parl4 = `parl2_media_merge.main()`
+  avec d'autres colonnes. Toute correction du moteur profite aux deux questions.
+
+### Chaîne complète
+`sbatch sbatch_parl1_media_array.sh [MAX_ROWS]` lance automatiquement parl1 → parl2 → parl3 → parl4
+(même `MAX_ROWS`, même `INPUT`). Arrêt après parl2 : `CHAIN_PARL3=0 sbatch sbatch_parl1_media_array.sh`.
+Variables séparées par question : `MEDIA_THRESHOLD`, `MEDIA_THRESHOLD_MP`, `GOLD` / `BUREAU_THRESHOLD`,
+`BUREAU_THRESHOLD_MP`, `BUREAU_GOLD`. `RESUME_ARRAY_ID` n'est jamais propagé dans la chaîne.
 
 ## Code partagé (`src/`)
 
