@@ -47,8 +47,8 @@ NUM_TASKS="${NUM_TASKS:-4}"   # = NUM_TASKS de sbatch_parl3_bureau_array.sh
 echo "=== MERGE parl3 bureau array job ${PREV_JOB_ID} ==="
 echo "DATE=$(date -Is)"
 
-# Gold (à créer après le 1er run) : gold/parl_bureau_gold_MANUAL_v1_500.csv (+ _KEY.csv)
-BUREAU_GOLD="${BUREAU_GOLD:-$WORKDIR/gold/parl_bureau_gold_MANUAL_v1_500.csv}"
+# Gold final (500 lignes, révisé) : gold/parl_bureau_gold_MANUAL_v2_500.csv (+ _KEY.csv)
+BUREAU_GOLD="${BUREAU_GOLD:-$WORKDIR/gold/parl_bureau_gold_MANUAL_v2_500.csv}"
 # Seuil PROVISOIRE (pas encore calibré). Plus tard : BUREAU_THRESHOLD=… BUREAU_THRESHOLD_MP=…
 BUREAU_THRESHOLD="${BUREAU_THRESHOLD:-0.5}"
 MP_ARGS=()

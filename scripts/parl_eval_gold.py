@@ -98,7 +98,7 @@ def evaluate(pred: pd.DataFrame, gold_path: str, outdir, id_col: str = "ID",
 
     rows = [{"prediction": f"{label_col} (seuil du run)", **_metrics(y, m["MEDIA_REF"].fillna("NA"))}]
     if "media_kw_flag" in m.columns:
-        rows.append({"prediction": "media_kw_flag", **_metrics(y, m["media_kw_flag"].map({1: "YES", 0: "NO"}))})
+        rows.append({"prediction": kw_col, **_metrics(y, m["media_kw_flag"].map({1: "YES", 0: "NO"}))})
     res = pd.DataFrame(rows)
 
     out = Path(outdir)
